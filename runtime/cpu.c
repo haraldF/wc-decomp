@@ -253,6 +253,7 @@ void run(uint32_t linear)
 			}
 		}
 		cpu_report(stderr);
+		wc_dump_memory("call into code loaded at runtime");
 		host_exit(5);
 	}
 	run_code(code_addr(linear));
@@ -330,6 +331,7 @@ void run_code(uint32_t code)
 	if (pc_view_child() && !getenv("WC_VIEW_LOG")) _exit(4);
 	fprintf(stderr, "wc: missing code at %05x\n", code);
 	cpu_report(stderr);
+	wc_dump_memory("missing code");
 	host_exit(4);
 }
 

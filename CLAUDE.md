@@ -140,10 +140,28 @@ x86 real-mode modelling bugs the scripts work around:
   jumping to a saved address. A bug here once looked like an out-of-memory failure in VROOM.
 - CALL/CALLF push the real return offset: Ghidra's p-code pushes `inst_next` relative to its fake CS
   (the address rounded down to 64 KB), e.g. 392Dh for 0387:00BD; WcRecomp replaces that constant in
-  the call's COPY/STORE with next - real segment * 16 (not in drivers: they run at their own segment
-  base). Found in xwing-decomp (MSC's _setargv and the overlay thunks read it); here no scripted run
-  changed (same pictures and instruction counts in all six programs; 6500-7900 fixes per WC program,
-  19437 in PRCD.EXE).
+  the call's COPY/STORE with the next instruction's runtime address less CS, computed at runtime (for
+  CALLF the caller's CS is the word just pushed: Ghidra sets the new CS first). Not in drivers: they
+  run at their own segment base. Found in xwing-decomp (MSC's _setargv and its overlay thunks read it,
+  and code there is entered under segments its address doesn't fall in). realSegment() also takes the
+  segment of the function being emitted when it starts before the instruction's segment (changed
+  nothing here).
+- Every RET/RETF checks the shadow stack (`is_return`) and runs what it really returns to otherwise
+  (xwing-decomp: an overlay manager pushes an address and jumps to a handler whose `ret` lands there;
+  a plain C return went back to the far caller with the stack unbalanced). Ghidra leaves RET n /
+  RETF n's target as the bare offset, so those get CS added; IRET still just returns. So whatever the
+  runtime calls must push a return the shadow stack knows: the mouse handler, turret.c's `call_far`
+  and net's `overlay_call` push F000:0100 with `push_ret(0xf0100)` (the latter two pushed CS:0000).
+  Checked by counting, per instruction, the returns that took the other path (a temporary hook): none
+  in the scripted runs of WC1, SM2, WC2, SO1, SO2; in Privateer's only the sound code's push+RETF jump
+  (643ee, ~645000 times to the cockpit). All six gave the same pictures and instruction counts as
+  before. The turret and two-player calls weren't run (the mouse handler's identical return is, in
+  every Privateer run). About 14% slower in xwing-decomp.
+- 32-bit addressing (67h prefix): Ghidra makes `[EAX]`, `ES:[EDX+10h]` flat addresses without the
+  segment; WcRecomp adds the segment (the override prefix; SS for an EBP/ESP base but not a scaled EBP
+  index; else DS) to loads/stores that didn't go through segment(), and CS to indirect near JMP/CALL
+  through them (xwing-decomp's sprite code). Here only in data decoded as code (`seg_unknown.c`: 25 in
+  WC2/SO1/SO2, 3 in SM2); PRCD.EXE's 386 code addresses with 16 bits (none).
 - Heap memory overlaps the flattened overlays' addresses at runtime, so
   - `is_program()` decides by segment (overlay code always runs with CS at its segment),
   - overlay CS-relative reads go through `mrd_code()` to a pristine relocated image copy.
@@ -155,7 +173,9 @@ x86 real-mode modelling bugs the scripts work around:
   stale and prints a report (the first time; WC_DUMP saves the memory); the next call into its
   segment checks the bytes again and drops the registration if they changed. It used to stay
   registered for good, so code at that segment ran the old driver's recompiled code: WC2 hung.
-  `discover` refuses to recompile a "driver" without the zero word that starts every driver.
+  `discover` refuses to recompile a "driver" without the zero word that starts every driver, and to
+  capture a call into zeroed memory (the first 1 KB or 16 bytes at the called offset: a far pointer not
+  set yet; xwing-decomp captured one). Exits 4 and 5 also write WC_DUMP's memory file.
 - Discovery is timing-dependent; several rounds may be needed. Bugs elsewhere produce bogus
   entries (garbage addresses). `entries.txt` was cleaned by hand (removed: 13dfb, 3ec5e,
   3f5f6, 0007e, 4736f, 4aba0, 56af9, 4e2fe, 4bd1c, 4be19, 468c6, 60000); 82 entries remain.
@@ -200,7 +220,11 @@ x86 real-mode modelling bugs the scripts work around:
   mode 13h. Window events arrive over a lock-free ring; a click is reported until the program has
   read the buttons once, and one shorter than 60 ms is reported as held for 60 ms (the barracks
   missed instant clicks even so: WC_KEYS `lmb` taps work now). Headless: WC_MOUSE=1 and WC_KEYS entries
-  `@x.y` (move, 320x200), `lmb`/`rmb` (+/- to hold/release).
+  `@x.y` (move, 320x200), `~dx.dy` (move by), `lmb`/`rmb` (+/- to hold/release).
+  The motion counters (AX=0Bh) count the movement itself, not the clamped pointer's (xwing-decomp:
+  X-Wing steers by them and at an edge nothing more counted); the window captures the mouse (SDL
+  relative mode) while the program has read them in the last 0.3 s (`pc_mouse_wants_motion`). WC1's
+  menus and flight and WC2's cockpit never read them (WC_TRACE prints the reads).
   In flight the game only polls AX=3 (absolute position) and steers by the pointer's distance from
   the centre, like a joystick, without re-centring it. Captured movement (full screen) at 1:1 (a
   movement as wide as the picture crosses it) felt sluggish and imprecise (with macOS's trackpad
@@ -217,6 +241,8 @@ x86 real-mode modelling bugs the scripts work around:
   ("Expanded Memory fully used" is normal) and maps 4 at a time (~12000 AH=44h in 15 s); mapping
   copies pages in and out of the frame. WC_EMS=0 turns it off.
 - BDA 0x463 must be 0x3D4 (CRTC base) or the retrace wait polls port 6. Port 3DA toggles.
+- Ports nothing answers read all ones (FFh/FFFFh), as on the ISA bus and in DOSBox; they read 0
+  before (xwing-decomp: X-Wing's SB16 driver depended on it). No change in the scripted runs.
 - DOS INT 21h: the functions the game uses (see `dos.c`); file names are case-insensitive against
   the game folder. A read or write whose buffer (DS:DX, up to 64 KB) runs past 1 MB goes on at 0, as
   with the A20 line off (`transfer`, reported once; `WC_STRICT=1` stops), instead of past `M`; the
@@ -614,7 +640,8 @@ not DOSBox Staging's audio code (GPL, tied to its mixer).
   a time; it adds 879 entry points (library routines after a `ret`, branches nothing analysed jumps
   to), 98.7% (11 KB left: AIL's variables, the 3D code's tables). Function prologues after a return
   found only 9: what was missing were mostly targets inside functions. Only Privateer has it, so
-  the other programs' recompiled code stays as checked.
+  the other programs' recompiled code stays as checked. A stretch decoding a zero word (`00 00`,
+  "add [bx+si],al") isn't code either (`codeRun`, from xwing-decomp; PRCD.EXE's sweep still 870).
 - Code reached through pointers: `entries-priv.txt` starts with the far code pointers in the data
   (relocated segment words naming a code segment, the offset before them: vtables, the startup
   tables, callbacks), less those into stub headers or data (they decoded into x87 and system

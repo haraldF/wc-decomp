@@ -315,6 +315,13 @@ async function main(): Promise<void> {
         if (res.status === 5 && loaded && capture) {
           const off = parseInt(loaded[2]!, 16);
           const image = readFileSync(capture);
+          // a call into zeroed memory (a far pointer not set yet) is no driver: zeros decode as
+          // "add [bx+si],al" (seen in xwing-decomp)
+          if (image.subarray(0, 1024).every((b) => b === 0) || image.subarray(off, off + 16).every((b) => b === 0)) {
+            console.log(`round ${round}: a call to ${loaded[1]}:${loaded[2]}, into zeroed memory, not capturing it:`);
+            console.log((res.stderr ?? "").split("\n").slice(-8).join("\n"));
+            break;
+          }
           const drivers = readDrivers();
           const same = drivers.find((d) =>
             readFileSync(path.join(loadedDir, d.file)).subarray(off, off + 64).equals(image.subarray(off, off + 64)));

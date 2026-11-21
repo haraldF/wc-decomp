@@ -58,11 +58,15 @@ static uint32_t call_far(uint16_t seg, uint16_t off, int n, const uint16_t *args
 	sp -= (uint16_t)(2 * n);
 	for (int i = 0; i < n; i++) mwr(ss + (uint16_t)(sp + 2 * i), 2, args[i]);
 	sp -= 4;
-	mwr(ss + sp, 2, 0);
-	mwr(ss + (uint16_t)(sp + 2), 2, rd(R_CS, 2));
+	/* back to F000:0100, which the shadow return stack knows (as the mouse handler's): every RETF checks
+	 * where it returns to */
+	mwr(ss + sp, 2, 0x0100);
+	mwr(ss + (uint16_t)(sp + 2), 2, 0xf000);
 	wr(R_SP, 2, sp);
 	wr(R_CS, 2, seg);
+	push_ret(0xf0100);
 	run(((uint32_t)seg << 4) + off);
+	pop_ret();
 	const uint32_t r = (uint32_t)rd(R_AX, 2) | (uint32_t)rd(R_DX, 2) << 16;
 	memcpy(R, saved, sizeof R);
 	return r;

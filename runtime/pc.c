@@ -296,7 +296,7 @@ static void press(uint8_t code)
 /* WC_KEYS="tick:key,...": keys to press after that many timer interrupts, for testing.
  * A key is a character or a name (esc, enter, space, up, ...); it is pressed and released at
  * once, or only pressed with a + in front (+up) and only released with a - (-up). The mouse:
- * @x.y moves it (320x200), lmb/rmb click (+lmb/-lmb hold and release); with WC_MOUSE=1. The
+ * @x.y moves it (320x200), ~x.y by x.y (as captured), lmb/rmb click (+lmb/-lmb hold and release); with WC_MOUSE=1. The
  * joystick: %x.y moves the stick (-100..100 each, 0 centred), %x.y.r twists it too (r likewise,
  * the roll), j1/j2 its buttons (+j1/-j1). */
 enum { SCRIPT_MAX = 1024 };
@@ -325,6 +325,14 @@ static void parse_script(const char *s)
 		char how = 0, *n = name;
 		if ((*n == '+' || *n == '-') && n[1]) how = *n++;
 		int mx, my, r = 0;
+		if (sscanf(n, "~%d.%d", &mx, &my) == 2) { /* mouse moved by x.y (captured, as in full screen) */
+			script[script_len].tick = t;
+			script[script_len].how = 'r';
+			script[script_len].mx = (int16_t)mx;
+			script[script_len++].my = (int16_t)my;
+			s += used + (s[used] == ',');
+			continue;
+		}
 		if (sscanf(n, "@%d.%d", &mx, &my) == 2) { /* mouse to x.y */
 			script[script_len].tick = t;
 			script[script_len].how = 'm';
@@ -427,6 +435,9 @@ static void poll_keyboard(void)
 			script_mx = mx;
 			script_my = my;
 			pc_mouse(script_mx, script_my, script_buttons);
+		}
+		else if (how == 'r') {
+			pc_mouse_move(mx, my, script_buttons);
 		}
 		else if (how == 'j') {
 			script_jx = mx * 10;
@@ -862,12 +873,15 @@ static void overlay_call(uint16_t seg, uint32_t code, uint16_t a, uint16_t b)
 	memcpy(saved, R, sizeof R);
 	uint16_t sp = (uint16_t)rd(R_SP, 2), ss = (uint16_t)rd(R_SS, 2);
 	uint32_t stack = ss * 16u;
-	uint16_t frame[4] = { 0, (uint16_t)rd(R_CS, 2), a, b }; /* ip, cs, the arguments */
+	/* ip, cs: F000:0100, which the shadow return stack knows (every RETF checks where it returns to); the arguments */
+	uint16_t frame[4] = { 0x0100, 0xf000, a, b };
 	sp -= 8;
 	memcpy(M + stack + sp, frame, 8);
 	wr(R_SP, 2, sp);
 	wr(R_CS, 2, (uint64_t)(seg + wc_reloc) & 0xffff);
+	push_ret(0xf0100);
 	run_code(code);
+	pop_ret();
 	memcpy(R, saved, sizeof R);
 }
 
@@ -1454,7 +1468,9 @@ static void eoi(void)
 
 uint64_t port_in(uint64_t port, int size)
 {
-	uint64_t v = 0;
+	/* nothing at a port: the ISA bus floats to all ones (as in DOSBox). X-Wing's SB16 driver reads its
+	 * interrupt status at a port nothing answers and ran its sound engine only when bit 0 was set */
+	uint64_t v = size >= 4 ? 0xffffffffu : size == 2 ? 0xffff : 0xff;
 	switch (port) {
 	case 0x20: v = pic_in_service; break;
 	case 0x21: v = pic_mask; break;
@@ -1482,7 +1498,6 @@ uint64_t port_in(uint64_t port, int size)
 	default: if (sb_port(port)) v = sb_in(port); break;
 	}
 	if (wc_trace >= 3) fprintf(stderr, "wc: in  port %03llx -> %02llx\n", port, v);
-	(void)size;
 	return v;
 }
 
