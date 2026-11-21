@@ -156,7 +156,12 @@ x86 real-mode modelling bugs the scripts work around:
   in the scripted runs of WC1, SM2, WC2, SO1, SO2; in Privateer's only the sound code's push+RETF jump
   (643ee, ~645000 times to the cockpit). All six gave the same pictures and instruction counts as
   before. The turret and two-player calls weren't run (the mouse handler's identical return is, in
-  every Privateer run). About 14% slower in xwing-decomp.
+  every Privateer run). It made xwing-decomp ~14% slower (code_addr() per RET), so calls also record
+  the return address as the CPU pushed it (`push_ret_at`, read from the stack: CS:IP for CALLF, IP and
+  the current CS for CALL) and returns and switchJump's default compare with that first
+  (`returns_here`), looking up code_addr() only on a mismatch; the two-player swap copies `wc_ret_lin`
+  too. Same pictures and instruction counts again; WC2 to the cockpit headless ~1% slower than without
+  the checks.
 - 32-bit addressing (67h prefix): Ghidra makes `[EAX]`, `ES:[EDX+10h]` flat addresses without the
   segment; WcRecomp adds the segment (the override prefix; SS for an EBP/ESP base but not a scaled EBP
   index; else DS) to loads/stores that didn't go through segment(), and CS to indirect near JMP/CALL

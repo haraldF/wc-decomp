@@ -1002,6 +1002,16 @@ public class WcRecomp extends GhidraScript {
 
 	// ---- per function ----
 
+	/** The shadow stack's entry for a call, with the runtime return address as the call pushed it (CS:IP on
+	 * the stack for a far call, IP and the current CS for a near one): returns compare with it first, and
+	 * look the code address up (code_addr) only when it differs. */
+	private String pushRet(Instruction ins, long at) {
+		String code = "0x" + Long.toHexString(at + ins.getLength());
+		String ip = "mrd(lin(rd(0x104, 2), rd(0x10, 2)), 2)";
+		String cs = ins.getMnemonicString().equals("CALLF") ? "mrd(lin(rd(0x104, 2), rd(0x10, 2) + 2), 2)" : "rd(0x102, 2)";
+		return "push_ret_at(" + code + ", (uint32_t)lin(" + cs + ", " + ip + ")); ";
+	}
+
 	/** The call's return offset: its runtime address (the image at the load segment) less CS. */
 	private String realReturnOffset() {
 		// a far call has set CS to the target's already (Ghidra's p-code: push CS, CS = target, push the offset):
@@ -1285,18 +1295,16 @@ public class WcRecomp extends GhidraScript {
 				long t = nearTarget(ins, in[0].getAddress());
 				String call = entries.containsKey(t) ? entries.get(t) + "(0x" + Long.toHexString(t) + ");"
 						: "run_code(0x" + Long.toHexString(t) + ");";
-				return "push_ret(0x" + Long.toHexString(at + ins.getLength()) + "); " + call + " pop_ret();";
+				return pushRet(ins, at) + call + " pop_ret();";
 			}
 			case PcodeOp.CALLIND:
 				if (in[0].isUnique() && swiOutputs.contains(in[0].getOffset())) {
 					return "/* interrupt handled by cpu_int */";
 				}
 				if (addr32Seg != null && ins.getMnemonicString().equals("CALL")) {
-					return "push_ret(0x" + Long.toHexString(at + ins.getLength()) + "); run((uint32_t)lin(rd(0x102, 2), (" + a +
-						") & 0xffff)); pop_ret();";
+					return pushRet(ins, at) + "run((uint32_t)lin(rd(0x102, 2), (" + a + ") & 0xffff)); pop_ret();";
 				}
-				return farCs(in[0], segOfUnique, uniques) + "push_ret(0x" + Long.toHexString(at + ins.getLength()) +
-					"); run((uint32_t)" + a + "); pop_ret();";
+				return farCs(in[0], segOfUnique, uniques) + pushRet(ins, at) + "run((uint32_t)" + a + "); pop_ret();";
 			case PcodeOp.RETURN:
 				if (ins.getMnemonicString().equals("IRET")) {
 					// Ghidra's IRET pops the flags into the flags word only; unpack them into CF, IF, ...
@@ -1308,7 +1316,7 @@ public class WcRecomp extends GhidraScript {
 					// where the current call returns to (Microsoft C's __chkstk returns with "push dx; push cx;
 					// retf": a jump ran the caller twice; seen in X-Wing)
 					pushReturns++;
-					return "{ uint32_t pt = (uint32_t)" + a + "; if (!is_return(code_addr(pt))) run(pt); return; }";
+					return "{ uint32_t pt = (uint32_t)" + a + "; if (!returns_here(pt)) run(pt); return; }";
 				}
 				if (in.length > 0) {
 					// any return can go elsewhere than the current call's return (xwing-decomp: an overlay manager
@@ -1316,7 +1324,7 @@ public class WcRecomp extends GhidraScript {
 					// to the far caller with the stack unbalanced). Ghidra's RET n and RETF n leave the bare
 					// offset as the target (RET and RETF a linear address): add CS
 					String t = ins.getNumOperands() > 0 ? "lin(rd(0x102, 2), (uint16_t)(" + a + "))" : a;
-					return "{ uint32_t pt = (uint32_t)" + t + "; if (!is_return(code_addr(pt))) run(pt); return; }";
+					return "{ uint32_t pt = (uint32_t)" + t + "; if (!returns_here(pt)) run(pt); return; }";
 				}
 				return "return;";
 			default:
@@ -1452,7 +1460,7 @@ public class WcRecomp extends GhidraScript {
 		}
 		// A jump to the address the current call is expected to return to is a return (e.g. Borland's
 		// _setargv saves its return address and later jumps through it).
-		return sb.append(" default: if (is_return(code_addr(").append(target).append("))) return; run((uint32_t)")
+		return sb.append(" default: if (returns_here((uint32_t)(").append(target).append("))) return; run((uint32_t)")
 				.append(target).append("); return; }").toString();
 	}
 

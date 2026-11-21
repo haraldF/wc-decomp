@@ -16,6 +16,7 @@ int64_t wc_reloc;
 uint32_t wc_watch, wc_last_ins;
 int wc_strict;
 uint32_t wc_ret_stack[WC_RET_STACK];
+uint32_t wc_ret_lin[WC_RET_STACK];
 int wc_ret_depth;
 uint32_t wc_image_lo, wc_image_hi;
 uint64_t wc_video_writes;
